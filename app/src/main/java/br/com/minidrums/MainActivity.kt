@@ -80,25 +80,11 @@ class MainActivity : Activity() {
     }
 }
 
-private data class HitPad(val key: String, val x: Float, val y: Float, val rx: Float, val ry: Float)
-
 private class Drum3DView(
     activity: Activity,
     private val onHit: (String) -> Unit
 ) : GLSurfaceView(activity) {
     private val renderer3d = Drum3DRenderer()
-    private val pads = listOf(
-        HitPad("crash", .20f, .25f, .12f, .16f),
-        HitPad("ride", .82f, .25f, .12f, .16f),
-        HitPad("hat_open", .08f, .53f, .085f, .14f),
-        HitPad("hat_closed", .25f, .60f, .085f, .14f),
-        HitPad("tom_high", .43f, .43f, .105f, .14f),
-        HitPad("tom_mid", .62f, .43f, .105f, .14f),
-        HitPad("tom_floor", .83f, .65f, .12f, .16f),
-        HitPad("snare", .34f, .70f, .12f, .15f),
-        HitPad("kick", .55f, .77f, .16f, .19f),
-        HitPad("side_stick", .70f, .80f, .085f, .11f)
-    )
 
     init {
         setEGLContextClientVersion(2)
@@ -110,15 +96,15 @@ private class Drum3DView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN ||
             event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
-            val px = event.getX(event.actionIndex) / width.coerceAtLeast(1)
-            val py = event.getY(event.actionIndex) / height.coerceAtLeast(1)
-            pads.forEach { pad ->
-                val dx = (px - pad.x) / pad.rx
-                val dy = (py - pad.y) / pad.ry
-                if (dx * dx + dy * dy <= 1f) {
-                    queueEvent { renderer3d.strike(pad.key) }
-                    onHit(pad.key)
-                }
+            val key = renderer3d.hitTest(
+                event.getX(event.actionIndex),
+                event.getY(event.actionIndex),
+                width.coerceAtLeast(1),
+                height.coerceAtLeast(1)
+            )
+            if (key != null) {
+                queueEvent { renderer3d.strike(key) }
+                onHit(key)
             }
         }
         return true
@@ -137,6 +123,53 @@ private class Drum3DRenderer : GLSurfaceView.Renderer {
     private val mvp = FloatArray(16)
     private val animation = mutableMapOf<String, Float>()
     private var lastFrame = System.nanoTime()
+
+    // Hit targets use the exact same 3D centers and radii as the rendered instruments.
+    // This keeps touch input attached to the visible drum/cymbal, regardless of perspective.
+    private data class TouchTarget(val key: String, val x: Float, val y: Float, val z: Float, val radius: Float)
+    private val touchTargets = listOf(
+        TouchTarget("crash", -3.0f, 1.42f, .95f, .92f),
+        TouchTarget("ride", 3.0f, 1.42f, .95f, .92f),
+        TouchTarget("hat_open", -3.75f, -.25f, .60f, .58f),
+        TouchTarget("hat_closed", -1.95f, -.68f, .60f, .58f),
+        TouchTarget("side_stick", 1.15f, -1.12f, .35f, .34f),
+        TouchTarget("tom_high", -1.0f, .055f, .35f, .82f),
+        TouchTarget("tom_mid", .85f, .055f, .35f, .82f),
+        TouchTarget("tom_floor", 2.95f, .045f, -1.05f, 1.05f),
+        TouchTarget("snare", -1.95f, .045f, -1.35f, .95f),
+        TouchTarget("kick", 0f, .025f, -1.75f, 1.12f)
+    )
+
+    @Synchronized
+    fun hitTest(touchX: Float, touchY: Float, viewWidth: Int, viewHeight: Int): String? {
+        var bestKey: String? = null
+        var bestScore = Float.MAX_VALUE
+        for (target in touchTargets) {
+            val center = projectPoint(target.x, target.y, target.z, viewWidth, viewHeight) ?: continue
+            val edgeX = projectPoint(target.x + target.radius, target.y, target.z, viewWidth, viewHeight) ?: continue
+            val edgeZ = projectPoint(target.x, target.y, target.z + target.radius, viewWidth, viewHeight) ?: continue
+            val radiusX = kotlin.math.abs(edgeX.first - center.first).coerceAtLeast(22f) * 1.35f
+            val radiusY = kotlin.math.abs(edgeZ.second - center.second).coerceAtLeast(22f) * 1.35f
+            val dx = (touchX - center.first) / radiusX
+            val dy = (touchY - center.second) / radiusY
+            val score = dx * dx + dy * dy
+            if (score <= 1f && score < bestScore) {
+                bestScore = score
+                bestKey = target.key
+            }
+        }
+        return bestKey
+    }
+
+    private fun projectPoint(x: Float, y: Float, z: Float, w: Int, h: Int): Pair<Float, Float>? {
+        val point = floatArrayOf(x, y, z, 1f)
+        val clip = FloatArray(4)
+        Matrix.multiplyMV(clip, 0, vp, 0, point, 0)
+        if (clip[3] <= 0f) return null
+        val ndcX = clip[0] / clip[3]
+        val ndcY = clip[1] / clip[3]
+        return Pair((ndcX + 1f) * .5f * w, (1f - ndcY) * .5f * h)
+    }
 
     private val vertexShader = """
         uniform mat4 uMVP;

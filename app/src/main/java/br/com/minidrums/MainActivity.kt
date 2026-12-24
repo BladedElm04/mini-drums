@@ -142,7 +142,7 @@ private class DrumKitView(context: android.content.Context, private val hit: (St
 
     private fun drawCymbal(c: Canvas, x: Float, y: Float, rx: Float, ry: Float, variant: Int) {
         p.shader = LinearGradient(x-rx, y-ry, x+rx, y+ry,
-            intArrayOf(Color.rgb(112, 76, 29), Color.rgb(244, 199, 91), Color.rgb(164, 111, 39)),
+            intArrayOf(Color.rgb(112, 76, 29), Color.rgb(244, 199, 91), Color.rgb(164, 111, 39)), null,
             Shader.TileMode.CLAMP)
         c.drawOval(x-rx, y-ry, x+rx, y+ry, p)
         p.shader = null
@@ -171,7 +171,7 @@ private class DrumKitView(context: android.content.Context, private val hit: (St
         p.color = Color.rgb(155, 169, 181)
         c.drawOval(x-rx, top-ry*.22f, x+rx, top+ry*.22f, p)
         p.shader = LinearGradient(x-rx, top, x+rx, top,
-            intArrayOf(Color.rgb(35, 43, 53), Color.rgb(211, 218, 222), Color.rgb(77, 87, 98)),
+            intArrayOf(Color.rgb(35, 43, 53), Color.rgb(211, 218, 222), Color.rgb(77, 87, 98)), null,
             Shader.TileMode.CLAMP)
         c.drawOval(x-rx*.91f, top-ry*.17f, x+rx*.91f, top+ry*.17f, p)
         p.shader = null

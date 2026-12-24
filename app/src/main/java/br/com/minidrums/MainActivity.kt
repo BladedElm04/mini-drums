@@ -15,7 +15,6 @@ class MainActivity : Activity() {
     private lateinit var soundPool: SoundPool
     private val sounds = mutableMapOf<String, Int>()
     private val pending = mutableMapOf<String, Int>()
-    private lateinit var kitView: DrumKitView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,10 +46,9 @@ class MainActivity : Activity() {
                 afd.close()
             } catch (_: Exception) { }
         }
-        kitView = DrumKitView(this) { key ->
+        setContentView(DrumKitView(this) { key ->
             sounds[key]?.let { soundPool.play(it, 1f, 1f, 1, 0, 1f) }
-        }
-        setContentView(kitView)
+        })
     }
 
     override fun onDestroy() {
@@ -59,51 +57,134 @@ class MainActivity : Activity() {
     }
 }
 
-private data class Pad(val key: String, val label: String, val x: Float, val y: Float, val r: Float, val cymbal: Boolean = false)
+private data class Pad(val key: String, val x: Float, val y: Float, val rx: Float, val ry: Float)
 
-private class DrumKitView(context: android.content.Context, val hit: (String) -> Unit) : View(context) {
+private class DrumKitView(context: android.content.Context, private val hit: (String) -> Unit) : View(context) {
+    // Hit areas are aligned with the illustrated instruments, not visible buttons.
     private val pads = listOf(
-        Pad("crash","CRASH",.16f,.20f,.105f,true),
-        Pad("ride","RIDE",.84f,.20f,.105f,true),
-        Pad("hat_open","OPEN HAT",.08f,.54f,.085f,true),
-        Pad("hat_closed","HI-HAT",.22f,.69f,.085f,true),
-        Pad("tom_high","TOM 1",.39f,.37f,.095f),
-        Pad("tom_mid","TOM 2",.61f,.37f,.095f),
-        Pad("tom_floor","FLOOR TOM",.82f,.60f,.115f),
-        Pad("snare","SNARE",.34f,.72f,.12f),
-        Pad("kick","KICK",.55f,.79f,.14f),
-        Pad("side_stick","SIDE STICK",.70f,.82f,.075f)
+        Pad("crash", .20f, .25f, .105f, .13f),
+        Pad("ride", .82f, .25f, .105f, .13f),
+        Pad("hat_open", .08f, .53f, .075f, .12f),
+        Pad("hat_closed", .25f, .60f, .075f, .12f),
+        Pad("tom_high", .43f, .43f, .095f, .12f),
+        Pad("tom_mid", .62f, .43f, .095f, .12f),
+        Pad("tom_floor", .83f, .65f, .105f, .14f),
+        Pad("snare", .34f, .70f, .105f, .13f),
+        Pad("kick", .55f, .77f, .145f, .18f),
+        Pad("side_stick", .70f, .80f, .07f, .09f)
     )
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val active = mutableSetOf<Int>()
 
-    override fun onDraw(c: Canvas) {
-        super.onDraw(c)
-        c.drawColor(Color.rgb(17,20,25))
-        val scale = min(width.toFloat(), height.toFloat())
-        paint.color = Color.rgb(230,233,238); paint.textSize = scale * .035f
-        paint.typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-        paint.textAlign = Paint.Align.CENTER
-        c.drawText("MINI DRUMS", width/2f, height*.075f, paint)
-        paint.color = Color.rgb(125,135,148); paint.textSize = scale*.018f
-        c.drawText("TOQUE NOS INSTRUMENTOS  •  MULTITOQUE  •  OFFLINE", width/2f, height*.11f, paint)
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val unit = min(w, h)
+        canvas.drawColor(Color.rgb(12, 16, 23))
 
-        pads.forEachIndexed { i, p ->
-            val cx = width*p.x; val cy = height*p.y; val radius = scale*p.r
-            paint.style = Paint.Style.FILL
-            paint.color = if (i in active) Color.rgb(90,105,120) else if (p.cymbal) Color.rgb(168,132,54) else Color.rgb(62,72,84)
-            c.drawCircle(cx,cy,radius,paint)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = scale*.012f
-            paint.color = if (p.cymbal) Color.rgb(230,190,95) else Color.rgb(145,158,174)
-            c.drawCircle(cx,cy,radius*.91f,paint)
-            paint.strokeWidth = scale*.003f
-            c.drawCircle(cx,cy,radius*.72f,paint)
-            paint.style = Paint.Style.FILL
-            paint.color = Color.rgb(245,246,248)
-            paint.textSize = scale * if (p.label.length > 8) .022f else .027f
-            paint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            c.drawText(p.label,cx,cy+paint.textSize*.35f,paint)
+        // Soft stage lighting and floor.
+        p.shader = RadialGradient(w * .5f, h * .43f, unit * .82f,
+            intArrayOf(Color.rgb(47, 62, 82), Color.rgb(20, 27, 39), Color.rgb(10, 13, 19)),
+            floatArrayOf(0f, .58f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, p)
+        p.shader = null
+        p.color = Color.rgb(25, 31, 40)
+        canvas.drawOval(w*.08f, h*.83f, w*.93f, h*1.08f, p)
+
+        // Stands behind the kit.
+        drawStand(canvas, w*.20f, h*.31f, w*.20f, h*.82f)
+        drawStand(canvas, w*.82f, h*.31f, w*.82f, h*.83f)
+        drawStand(canvas, w*.08f, h*.56f, w*.08f, h*.88f)
+        drawStand(canvas, w*.25f, h*.62f, w*.25f, h*.90f)
+
+        // Cymbals.
+        drawCymbal(canvas, w*.20f, h*.25f, unit*.115f, unit*.052f, 0)
+        drawCymbal(canvas, w*.82f, h*.25f, unit*.115f, unit*.052f, 1)
+        drawCymbal(canvas, w*.08f, h*.53f, unit*.075f, unit*.035f, 2)
+        drawCymbal(canvas, w*.25f, h*.60f, unit*.075f, unit*.035f, 3)
+
+        // Rack toms and floor tom.
+        drawDrum(canvas, w*.43f, h*.43f, unit*.090f, unit*.115f, true)
+        drawDrum(canvas, w*.62f, h*.43f, unit*.090f, unit*.115f, true)
+        drawDrum(canvas, w*.83f, h*.65f, unit*.105f, unit*.145f, true)
+
+        // Snare and bass drum.
+        drawDrum(canvas, w*.34f, h*.70f, unit*.105f, unit*.135f, false)
+        drawDrum(canvas, w*.55f, h*.77f, unit*.145f, unit*.185f, false)
+        drawStand(canvas, w*.70f, h*.80f, w*.70f, h*.91f)
+        drawCymbal(canvas, w*.70f, h*.79f, unit*.060f, unit*.025f, 4)
+
+        // Small highlights show which instrument was just touched.
+        active.forEach { index ->
+            val pad = pads[index]
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = unit*.008f
+            p.color = Color.argb(210, 115, 205, 255)
+            canvas.drawOval((w*pad.x-unit*pad.rx*.9f), (h*pad.y-unit*pad.ry*.9f),
+                (w*pad.x+unit*pad.rx*.9f), (h*pad.y+unit*pad.ry*.9f), p)
+        }
+        p.style = Paint.Style.FILL
+        p.shader = null
+    }
+
+    private fun drawStand(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeWidth = min(width.toFloat(), height.toFloat())*.009f
+        p.color = Color.rgb(105, 117, 132)
+        c.drawLine(x1, y1, x2, y2, p)
+        p.strokeWidth = min(width.toFloat(), height.toFloat())*.004f
+        c.drawLine(x2, y2, x2-min(width.toFloat(),height.toFloat())*.055f, y2+min(width.toFloat(),height.toFloat())*.035f, p)
+        c.drawLine(x2, y2, x2+min(width.toFloat(),height.toFloat())*.055f, y2+min(width.toFloat(),height.toFloat())*.035f, p)
+        p.style = Paint.Style.FILL
+    }
+
+    private fun drawCymbal(c: Canvas, x: Float, y: Float, rx: Float, ry: Float, variant: Int) {
+        p.shader = LinearGradient(x-rx, y-ry, x+rx, y+ry,
+            intArrayOf(Color.rgb(112, 76, 29), Color.rgb(244, 199, 91), Color.rgb(164, 111, 39)),
+            Shader.TileMode.CLAMP)
+        c.drawOval(x-rx, y-ry, x+rx, y+ry, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = min(width.toFloat(),height.toFloat())*.003f
+        p.color = Color.rgb(255, 222, 139)
+        c.drawOval(x-rx*.88f, y-ry*.78f, x+rx*.88f, y+ry*.78f, p)
+        p.style = Paint.Style.FILL
+        p.color = Color.rgb(255, 224, 150)
+        c.drawCircle(x, y, min(width.toFloat(),height.toFloat())*.012f, p)
+        p.color = Color.rgb(65, 49, 31)
+        c.drawCircle(x, y, min(width.toFloat(),height.toFloat())*.004f, p)
+    }
+
+    private fun drawDrum(c: Canvas, x: Float, y: Float, rx: Float, ry: Float, blue: Boolean) {
+        val top = y-ry*.72f
+        val bottom = y+ry*.72f
+        val dark = if (blue) Color.rgb(8, 34, 62) else Color.rgb(27, 31, 39)
+        val mid = if (blue) Color.rgb(24, 91, 145) else Color.rgb(66, 72, 81)
+        val light = if (blue) Color.rgb(67, 151, 207) else Color.rgb(133, 143, 154)
+
+        p.shader = LinearGradient(x-rx, y, x+rx, y,
+            intArrayOf(dark, mid, light, mid, dark), null, Shader.TileMode.CLAMP)
+        c.drawRoundRect(x-rx, top, x+rx, bottom, rx*.16f, rx*.16f, p)
+        p.shader = null
+        p.color = Color.rgb(155, 169, 181)
+        c.drawOval(x-rx, top-ry*.22f, x+rx, top+ry*.22f, p)
+        p.shader = LinearGradient(x-rx, top, x+rx, top,
+            intArrayOf(Color.rgb(35, 43, 53), Color.rgb(211, 218, 222), Color.rgb(77, 87, 98)),
+            Shader.TileMode.CLAMP)
+        c.drawOval(x-rx*.91f, top-ry*.17f, x+rx*.91f, top+ry*.17f, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = min(width.toFloat(),height.toFloat())*.006f
+        p.color = Color.rgb(190, 203, 214)
+        c.drawOval(x-rx, top-ry*.22f, x+rx, top+ry*.22f, p)
+        c.drawLine(x-rx*.88f, bottom-ry*.10f, x-rx*.88f, bottom+ry*.10f, p)
+        c.drawLine(x+rx*.88f, bottom-ry*.10f, x+rx*.88f, bottom+ry*.10f, p)
+        p.style = Paint.Style.FILL
+        if (blue) {
+            p.color = Color.argb(90, 180, 225, 255)
+            c.drawOval(x-rx*.60f, y-ry*.45f, x-rx*.18f, y+ry*.30f, p)
         }
     }
 
@@ -111,21 +192,21 @@ private class DrumKitView(context: android.content.Context, val hit: (String) ->
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
-                val x = event.getX(index); val y = event.getY(index)
-                val padIndex = pads.indices.minByOrNull { i ->
-                    val dx = x - width*pads[i].x; val dy = y - height*pads[i].y
-                    dx*dx + dy*dy
-                } ?: -1
-                if (padIndex >= 0) {
-                    val p = pads[padIndex]
-                    val dx=x-width*p.x; val dy=y-height*p.y
-                    if (dx*dx+dy*dy <= (min(width.toFloat(),height.toFloat())*p.r*1.18f).let { it*it }) {
-                        active.add(padIndex); hit(p.key); invalidate()
+                val x = event.getX(index)
+                val y = event.getY(index)
+                pads.forEachIndexed { i, pad ->
+                    val dx = (x - width*pad.x) / (min(width.toFloat(),height.toFloat())*pad.rx)
+                    val dy = (y - height*pad.y) / (min(width.toFloat(),height.toFloat())*pad.ry)
+                    if (dx*dx + dy*dy <= 1f) {
+                        active.add(i)
+                        hit(pad.key)
+                        invalidate()
                     }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                active.clear(); invalidate()
+                active.clear()
+                invalidate()
             }
         }
         return true

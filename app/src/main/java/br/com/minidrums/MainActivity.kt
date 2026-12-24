@@ -1,20 +1,31 @@
 package br.com.minidrums
 
 import android.app.Activity
-import android.os.Bundle
 import android.content.res.AssetFileDescriptor
-import android.graphics.*
-import android.media.AudioAttributes
-import android.media.SoundPool
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.media.AudioAttributes
+import android.media.SoundPool
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 
 class MainActivity : Activity() {
     private lateinit var soundPool: SoundPool
     private val sounds = mutableMapOf<String, Int>()
     private val pending = mutableMapOf<String, Int>()
+    private lateinit var drumView: Drum3DView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,9 +33,9 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (
             View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        )
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            )
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
 
         val attrs = AudioAttributes.Builder()
@@ -37,8 +48,8 @@ class MainActivity : Activity() {
                 if (key != null) sounds[key] = sampleId
             }
         }
-        val names = listOf("kick","snare","tom_high","tom_mid","tom_floor","hat_closed","hat_open","crash","ride","side_stick")
-        names.forEach { key ->
+        listOf("kick", "snare", "tom_high", "tom_mid", "tom_floor", "hat_closed",
+            "hat_open", "crash", "ride", "side_stick").forEach { key ->
             try {
                 val afd: AssetFileDescriptor = assets.openFd("drums/$key.wav")
                 val id = soundPool.load(afd, 1)
@@ -46,9 +57,21 @@ class MainActivity : Activity() {
                 afd.close()
             } catch (_: Exception) { }
         }
-        setContentView(DrumKitView(this) { key ->
+
+        drumView = Drum3DView(this) { key ->
             sounds[key]?.let { soundPool.play(it, 1f, 1f, 1, 0, 1f) }
-        })
+        }
+        setContentView(drumView)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::drumView.isInitialized) drumView.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::drumView.isInitialized) drumView.onResume()
     }
 
     override fun onDestroy() {
@@ -57,158 +80,300 @@ class MainActivity : Activity() {
     }
 }
 
-private data class Pad(val key: String, val x: Float, val y: Float, val rx: Float, val ry: Float)
+private data class HitPad(val key: String, val x: Float, val y: Float, val rx: Float, val ry: Float)
 
-private class DrumKitView(context: android.content.Context, private val hit: (String) -> Unit) : View(context) {
-    // Hit areas are aligned with the illustrated instruments, not visible buttons.
+private class Drum3DView(
+    activity: Activity,
+    private val onHit: (String) -> Unit
+) : GLSurfaceView(activity) {
+    private val renderer3d = Drum3DRenderer()
     private val pads = listOf(
-        Pad("crash", .20f, .25f, .105f, .13f),
-        Pad("ride", .82f, .25f, .105f, .13f),
-        Pad("hat_open", .08f, .53f, .075f, .12f),
-        Pad("hat_closed", .25f, .60f, .075f, .12f),
-        Pad("tom_high", .43f, .43f, .095f, .12f),
-        Pad("tom_mid", .62f, .43f, .095f, .12f),
-        Pad("tom_floor", .83f, .65f, .105f, .14f),
-        Pad("snare", .34f, .70f, .105f, .13f),
-        Pad("kick", .55f, .77f, .145f, .18f),
-        Pad("side_stick", .70f, .80f, .07f, .09f)
+        HitPad("crash", .20f, .25f, .12f, .16f),
+        HitPad("ride", .82f, .25f, .12f, .16f),
+        HitPad("hat_open", .08f, .53f, .085f, .14f),
+        HitPad("hat_closed", .25f, .60f, .085f, .14f),
+        HitPad("tom_high", .43f, .43f, .105f, .14f),
+        HitPad("tom_mid", .62f, .43f, .105f, .14f),
+        HitPad("tom_floor", .83f, .65f, .12f, .16f),
+        HitPad("snare", .34f, .70f, .12f, .15f),
+        HitPad("kick", .55f, .77f, .16f, .19f),
+        HitPad("side_stick", .70f, .80f, .085f, .11f)
     )
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val active = mutableSetOf<Int>()
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val unit = min(w, h)
-        canvas.drawColor(Color.rgb(12, 16, 23))
-
-        // Soft stage lighting and floor.
-        p.shader = RadialGradient(w * .5f, h * .43f, unit * .82f,
-            intArrayOf(Color.rgb(47, 62, 82), Color.rgb(20, 27, 39), Color.rgb(10, 13, 19)),
-            floatArrayOf(0f, .58f, 1f), Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, w, h, p)
-        p.shader = null
-        p.color = Color.rgb(25, 31, 40)
-        canvas.drawOval(w*.08f, h*.83f, w*.93f, h*1.08f, p)
-
-        // Stands behind the kit.
-        drawStand(canvas, w*.20f, h*.31f, w*.20f, h*.82f)
-        drawStand(canvas, w*.82f, h*.31f, w*.82f, h*.83f)
-        drawStand(canvas, w*.08f, h*.56f, w*.08f, h*.88f)
-        drawStand(canvas, w*.25f, h*.62f, w*.25f, h*.90f)
-
-        // Cymbals.
-        drawCymbal(canvas, w*.20f, h*.25f, unit*.115f, unit*.052f, 0)
-        drawCymbal(canvas, w*.82f, h*.25f, unit*.115f, unit*.052f, 1)
-        drawCymbal(canvas, w*.08f, h*.53f, unit*.075f, unit*.035f, 2)
-        drawCymbal(canvas, w*.25f, h*.60f, unit*.075f, unit*.035f, 3)
-
-        // Rack toms and floor tom.
-        drawDrum(canvas, w*.43f, h*.43f, unit*.090f, unit*.115f, true)
-        drawDrum(canvas, w*.62f, h*.43f, unit*.090f, unit*.115f, true)
-        drawDrum(canvas, w*.83f, h*.65f, unit*.105f, unit*.145f, true)
-
-        // Snare and bass drum.
-        drawDrum(canvas, w*.34f, h*.70f, unit*.105f, unit*.135f, false)
-        drawDrum(canvas, w*.55f, h*.77f, unit*.145f, unit*.185f, false)
-        drawStand(canvas, w*.70f, h*.80f, w*.70f, h*.91f)
-        drawCymbal(canvas, w*.70f, h*.79f, unit*.060f, unit*.025f, 4)
-
-        // Small highlights show which instrument was just touched.
-        active.forEach { index ->
-            val pad = pads[index]
-            p.style = Paint.Style.STROKE
-            p.strokeWidth = unit*.008f
-            p.color = Color.argb(210, 115, 205, 255)
-            canvas.drawOval((w*pad.x-unit*pad.rx*.9f), (h*pad.y-unit*pad.ry*.9f),
-                (w*pad.x+unit*pad.rx*.9f), (h*pad.y+unit*pad.ry*.9f), p)
-        }
-        p.style = Paint.Style.FILL
-        p.shader = null
-    }
-
-    private fun drawStand(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
-        p.style = Paint.Style.STROKE
-        p.strokeCap = Paint.Cap.ROUND
-        p.strokeWidth = min(width.toFloat(), height.toFloat())*.009f
-        p.color = Color.rgb(105, 117, 132)
-        c.drawLine(x1, y1, x2, y2, p)
-        p.strokeWidth = min(width.toFloat(), height.toFloat())*.004f
-        c.drawLine(x2, y2, x2-min(width.toFloat(),height.toFloat())*.055f, y2+min(width.toFloat(),height.toFloat())*.035f, p)
-        c.drawLine(x2, y2, x2+min(width.toFloat(),height.toFloat())*.055f, y2+min(width.toFloat(),height.toFloat())*.035f, p)
-        p.style = Paint.Style.FILL
-    }
-
-    private fun drawCymbal(c: Canvas, x: Float, y: Float, rx: Float, ry: Float, variant: Int) {
-        p.shader = LinearGradient(x-rx, y-ry, x+rx, y+ry,
-            intArrayOf(Color.rgb(112, 76, 29), Color.rgb(244, 199, 91), Color.rgb(164, 111, 39)), null,
-            Shader.TileMode.CLAMP)
-        c.drawOval(x-rx, y-ry, x+rx, y+ry, p)
-        p.shader = null
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = min(width.toFloat(),height.toFloat())*.003f
-        p.color = Color.rgb(255, 222, 139)
-        c.drawOval(x-rx*.88f, y-ry*.78f, x+rx*.88f, y+ry*.78f, p)
-        p.style = Paint.Style.FILL
-        p.color = Color.rgb(255, 224, 150)
-        c.drawCircle(x, y, min(width.toFloat(),height.toFloat())*.012f, p)
-        p.color = Color.rgb(65, 49, 31)
-        c.drawCircle(x, y, min(width.toFloat(),height.toFloat())*.004f, p)
-    }
-
-    private fun drawDrum(c: Canvas, x: Float, y: Float, rx: Float, ry: Float, blue: Boolean) {
-        val top = y-ry*.72f
-        val bottom = y+ry*.72f
-        val dark = if (blue) Color.rgb(8, 34, 62) else Color.rgb(27, 31, 39)
-        val mid = if (blue) Color.rgb(24, 91, 145) else Color.rgb(66, 72, 81)
-        val light = if (blue) Color.rgb(67, 151, 207) else Color.rgb(133, 143, 154)
-
-        p.shader = LinearGradient(x-rx, y, x+rx, y,
-            intArrayOf(dark, mid, light, mid, dark), null, Shader.TileMode.CLAMP)
-        c.drawRoundRect(x-rx, top, x+rx, bottom, rx*.16f, rx*.16f, p)
-        p.shader = null
-        p.color = Color.rgb(155, 169, 181)
-        c.drawOval(x-rx, top-ry*.22f, x+rx, top+ry*.22f, p)
-        p.shader = LinearGradient(x-rx, top, x+rx, top,
-            intArrayOf(Color.rgb(35, 43, 53), Color.rgb(211, 218, 222), Color.rgb(77, 87, 98)), null,
-            Shader.TileMode.CLAMP)
-        c.drawOval(x-rx*.91f, top-ry*.17f, x+rx*.91f, top+ry*.17f, p)
-        p.shader = null
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = min(width.toFloat(),height.toFloat())*.006f
-        p.color = Color.rgb(190, 203, 214)
-        c.drawOval(x-rx, top-ry*.22f, x+rx, top+ry*.22f, p)
-        c.drawLine(x-rx*.88f, bottom-ry*.10f, x-rx*.88f, bottom+ry*.10f, p)
-        c.drawLine(x+rx*.88f, bottom-ry*.10f, x+rx*.88f, bottom+ry*.10f, p)
-        p.style = Paint.Style.FILL
-        if (blue) {
-            p.color = Color.argb(90, 180, 225, 255)
-            c.drawOval(x-rx*.60f, y-ry*.45f, x-rx*.18f, y+ry*.30f, p)
-        }
+    init {
+        setEGLContextClientVersion(2)
+        setRenderer(renderer3d)
+        renderMode = RENDERMODE_CONTINUOUSLY
+        preserveEGLContextOnPause = true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val index = event.actionIndex
-                val x = event.getX(index)
-                val y = event.getY(index)
-                pads.forEachIndexed { i, pad ->
-                    val dx = (x - width*pad.x) / (min(width.toFloat(),height.toFloat())*pad.rx)
-                    val dy = (y - height*pad.y) / (min(width.toFloat(),height.toFloat())*pad.ry)
-                    if (dx*dx + dy*dy <= 1f) {
-                        active.add(i)
-                        hit(pad.key)
-                        invalidate()
-                    }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            val px = event.getX(event.actionIndex) / width.coerceAtLeast(1)
+            val py = event.getY(event.actionIndex) / height.coerceAtLeast(1)
+            pads.forEach { pad ->
+                val dx = (px - pad.x) / pad.rx
+                val dy = (py - pad.y) / pad.ry
+                if (dx * dx + dy * dy <= 1f) {
+                    renderer3d.strike(pad.key)
+                    onHit(pad.key)
                 }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                active.clear()
-                invalidate()
             }
         }
         return true
+    }
+}
+
+private class Drum3DRenderer : GLSurfaceView.Renderer {
+    private var program = 0
+    private var positionHandle = 0
+    private var mvpHandle = 0
+    private var colorHandle = 0
+    private val projection = FloatArray(16)
+    private val view = FloatArray(16)
+    private val vp = FloatArray(16)
+    private val model = FloatArray(16)
+    private val mvp = FloatArray(16)
+    private val animation = mutableMapOf<String, Float>()
+    private var lastFrame = System.nanoTime()
+
+    private val vertexShader = """
+        uniform mat4 uMVP;
+        attribute vec4 aPosition;
+        void main() { gl_Position = uMVP * aPosition; }
+    """.trimIndent()
+    private val fragmentShader = """
+        precision mediump float;
+        uniform vec4 uColor;
+        void main() { gl_FragColor = uColor; }
+    """.trimIndent()
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0.035f, 0.045f, 0.065f, 1f)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        program = GLES20.glCreateProgram().also {
+            val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexShader)
+            val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentShader)
+            GLES20.glAttachShader(it, vs)
+            GLES20.glAttachShader(it, fs)
+            GLES20.glLinkProgram(it)
+        }
+        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        mvpHandle = GLES20.glGetUniformLocation(program, "uMVP")
+        colorHandle = GLES20.glGetUniformLocation(program, "uColor")
+        animation.clear()
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
+        val aspect = width.toFloat() / height.coerceAtLeast(1)
+        val halfH = 3.25f
+        Matrix.orthoM(projection, 0, -halfH * aspect, halfH * aspect, -halfH, halfH, 1f, 30f)
+        Matrix.setLookAtM(view, 0, 0f, 7.5f, 12f, 0f, 0f, 0f, 0f, 1f, 0f)
+        Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
+    }
+
+    fun strike(key: String) {
+        animation[key] = 1f
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        val now = System.nanoTime()
+        val dt = ((now - lastFrame) / 1_000_000_000f).coerceIn(0f, .05f)
+        lastFrame = now
+        animation.keys.toList().forEach { key ->
+            animation[key] = (animation[key] ?: 0f) * (1f - dt * 2.8f)
+            if ((animation[key] ?: 0f) < .015f) animation.remove(key)
+        }
+
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glUseProgram(program)
+
+        // Stage floor and soft-colored back wall.
+        drawBox(0f, -2.55f, -1.1f, 10f, .12f, 3f, floatArrayOf(.075f, .09f, .12f, 1f))
+        drawBox(0f, 0f, -2.8f, 20f, 12f, .12f, floatArrayOf(.045f, .06f, .085f, 1f))
+
+        // Chrome stands behind the drums.
+        stand(-3.0f, -1.45f, .2f)
+        stand(-1.9f, -1.55f, .3f)
+        stand(2.95f, -1.5f, .25f)
+        stand(1.9f, -1.6f, .3f)
+        stand(-.1f, -1.65f, .5f)
+
+        // Cymbals: each plate is a shallow 3D disc on a tilting pivot.
+        cymbal("crash", -3.0f, 1.42f, .95f, .92f)
+        cymbal("ride", 3.0f, 1.42f, .95f, .92f)
+        cymbal("hat_open", -3.75f, -.25f, .58f, .60f)
+        cymbal("hat_closed", -1.95f, -.68f, .58f, .60f)
+        cymbal("side_stick", 1.15f, -1.12f, .34f, .35f)
+
+        // Rack toms and floor toms, with animated drumheads.
+        drum("tom_high", -1.0f, .35f, .72f, .62f, .82f, .055f)
+        drum("tom_mid", .85f, .35f, .72f, .62f, .82f, .055f)
+        drum("tom_floor", 2.95f, -1.05f, .90f, .78f, 1.05f, .045f)
+        drum("snare", -1.95f, -1.35f, .88f, .76f, .95f, .045f)
+        drum("kick", .0f, -1.75f, 1.15f, .88f, 1.12f, .025f)
+    }
+
+    private fun cymbal(key: String, x: Float, z: Float, radius: Float, height: Float) {
+        val power = animation[key] ?: 0f
+        val wobble = sin((1f - power) * 25f) * power * 13f
+        val y = height
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, x, y, z)
+        Matrix.rotateM(model, 0, wobble, 1f, 0f, 0f)
+        Matrix.rotateM(model, 0, wobble * .55f, 0f, 0f, 1f)
+        Matrix.scaleM(model, 0, radius, .055f, radius)
+        drawDisc(model, floatArrayOf(.78f, .53f, .20f, 1f), .0f)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, x, y + .07f, z)
+        Matrix.scaleM(model, 0, .12f, .11f, .12f)
+        drawSphere(model, floatArrayOf(.92f, .72f, .35f, 1f))
+    }
+
+    private fun drum(key: String, x: Float, z: Float, radius: Float, depth: Float,
+                     headRadius: Float, topY: Float) {
+        val pulse = animation[key] ?: 0f
+        val baseY = topY
+        // Shell with dark lacquer, metallic hoops and a light-catching side gradient.
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, x, baseY - depth * .5f, z)
+        Matrix.scaleM(model, 0, radius, depth, radius)
+        drawCylinder(model, floatArrayOf(.035f, .13f, .22f, 1f))
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, x, baseY, z)
+        Matrix.scaleM(model, 0, radius * .98f, .035f, radius * .98f)
+        drawDisc(model, floatArrayOf(.72f, .76f, .78f, 1f), 0f)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, x, baseY + .025f, z)
+        Matrix.scaleM(model, 0, headRadius, .018f, headRadius)
+        drawHead(model, pulse)
+        // Chrome tuning lugs around the shell.
+        for (i in 0 until 8) {
+            val a = i * (PI.toFloat() / 4f)
+            val lx = x + cos(a) * radius * 1.01f
+            val lz = z + sin(a) * radius * 1.01f
+            Matrix.setIdentityM(model, 0)
+            Matrix.translateM(model, 0, lx, baseY - depth * .45f, lz)
+            Matrix.scaleM(model, 0, .045f, depth * .48f, .045f)
+            drawBoxModel(model, floatArrayOf(.68f, .72f, .76f, 1f))
+        }
+    }
+
+    private fun stand(x: Float, z: Float, top: Float) {
+        drawRod(x, -2.42f, z, x, top, z, .035f, floatArrayOf(.55f, .60f, .66f, 1f))
+        drawRod(x, -2.40f, z, x - .48f, -2.48f, z + .10f, .025f, floatArrayOf(.40f, .45f, .50f, 1f))
+        drawRod(x, -2.40f, z, x + .48f, -2.48f, z + .10f, .025f, floatArrayOf(.40f, .45f, .50f, 1f))
+    }
+
+    private fun drawRod(x1: Float, y1: Float, z1: Float, x2: Float, y2: Float, z2: Float,
+                        width: Float, color: FloatArray) {
+        val verts = floatArrayOf(x1, y1, z1, x2, y2, z2)
+        val buffer = floatBuffer(verts)
+        GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 0, buffer)
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, vp, 0)
+        GLES20.glUniform4fv(colorHandle, 1, color, 0)
+        GLES20.glLineWidth(width * 35f)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2)
+    }
+
+    private fun drawBox(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray) {
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, x, y, z)
+        Matrix.scaleM(model, 0, sx, sy, sz)
+        drawBoxModel(model, color)
+    }
+
+    private fun drawBoxModel(transform: FloatArray, color: FloatArray) {
+        val v = floatArrayOf(
+            -.5f,-.5f,-.5f, .5f,-.5f,-.5f, .5f,.5f,-.5f, -.5f,.5f,-.5f,
+            -.5f,-.5f,.5f, .5f,-.5f,.5f, .5f,.5f,.5f, -.5f,.5f,.5f
+        )
+        val indices = intArrayOf(0,1,2,0,2,3, 4,6,5,4,7,6, 0,4,5,0,5,1,
+            3,2,6,3,6,7, 1,5,6,1,6,2, 0,3,7,0,7,4)
+        drawIndexed(v, indices, transform, color)
+    }
+
+    private fun drawCylinder(transform: FloatArray, color: FloatArray) {
+        val vertices = ArrayList<Float>()
+        val indices = ArrayList<Int>()
+        val segments = 36
+        for (i in 0..segments) {
+            val a = i * 2f * PI.toFloat() / segments
+            val x = cos(a) * .5f
+            val z = sin(a) * .5f
+            vertices.addAll(listOf(x, -.5f, z, x, .5f, z))
+        }
+        for (i in 0 until segments) {
+            val n = i * 2
+            indices.addAll(listOf(n, n + 1, n + 3, n, n + 3, n + 2))
+        }
+        drawIndexed(vertices.toFloatArray(), indices.toIntArray(), transform, color)
+    }
+
+    private fun drawDisc(transform: FloatArray, color: FloatArray, unused: Float) {
+        val verts = ArrayList<Float>()
+        val indices = ArrayList<Int>()
+        val segments = 48
+        verts.addAll(listOf(0f, 0f, 0f))
+        for (i in 0..segments) {
+            val a = i * 2f * PI.toFloat() / segments
+            verts.addAll(listOf(cos(a) * .5f, 0f, sin(a) * .5f))
+        }
+        for (i in 1..segments) indices.addAll(listOf(0, i, i + 1))
+        drawIndexed(verts.toFloatArray(), indices.toIntArray(), transform, color)
+    }
+
+    private fun drawHead(transform: FloatArray, pulse: Float) {
+        val verts = ArrayList<Float>()
+        val indices = ArrayList<Int>()
+        val segments = 48
+        verts.addAll(listOf(0f, .10f * pulse, 0f))
+        for (i in 0..segments) {
+            val a = i * 2f * PI.toFloat() / segments
+            val r = .5f
+            val ripple = sin(a * 5f) * pulse * .018f
+            verts.addAll(listOf(cos(a) * r, ripple, sin(a) * r))
+        }
+        for (i in 1..segments) indices.addAll(listOf(0, i, i + 1))
+        drawIndexed(verts.toFloatArray(), indices.toIntArray(), transform,
+            floatArrayOf(.82f, .84f, .83f, 1f))
+    }
+
+    private fun drawSphere(transform: FloatArray, color: FloatArray) {
+        val verts = floatArrayOf(
+            0f,.5f,0f, .5f,0f,0f, 0f,0f,.5f, -.5f,0f,0f,
+            0f,0f,-.5f, 0f,-.5f,0f
+        )
+        val idx = intArrayOf(0,1,2,0,2,3,0,3,4,0,4,1,5,2,1,5,3,2,5,4,3,5,1,4)
+        drawIndexed(verts, idx, transform, color)
+    }
+
+    private fun drawIndexed(vertices: FloatArray, indices: IntArray, transform: FloatArray, color: FloatArray) {
+        val buffer = floatBuffer(vertices)
+        val indexBuffer = ByteBuffer.allocateDirect(indices.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
+        indices.forEach { indexBuffer.put(it.toShort()) }
+        indexBuffer.position(0)
+        Matrix.multiplyMM(mvp, 0, vp, 0, transform, 0)
+        GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 0, buffer)
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+        GLES20.glUniform4fv(colorHandle, 1, color, 0)
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, indices.size, GLES20.GL_UNSIGNED_SHORT, indexBuffer)
+    }
+
+    private fun floatBuffer(values: FloatArray): FloatBuffer =
+        ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder())
+            .asFloatBuffer().apply { put(values); position(0) }
+
+    private fun compileShader(type: Int, source: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, source)
+        GLES20.glCompileShader(shader)
+        return shader
     }
 }

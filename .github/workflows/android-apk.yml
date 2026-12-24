@@ -1,0 +1,54 @@
+name: Build Mini Drums APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '**.kt'
+      - '**.kts'
+      - 'app/**'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Download CC0 Big Rusty drum samples
+        run: |
+          mkdir -p /tmp/kit app/src/main/assets/drums
+          curl -L --fail --retry 3 \
+            https://audizer.com/sample-packs/big-rusty-wav.zip \
+            -o /tmp/big-rusty.zip
+          unzip -q /tmp/big-rusty.zip -d /tmp/kit
+          python3 .github/scripts/prepare_samples.py /tmp/kit app/src/main/assets/drums
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build release APK
+        run: gradle --no-daemon assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiniDrums-APK
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14

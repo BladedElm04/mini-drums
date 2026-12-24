@@ -116,7 +116,7 @@ private class Drum3DView(
                 val dx = (px - pad.x) / pad.rx
                 val dy = (py - pad.y) / pad.ry
                 if (dx * dx + dy * dy <= 1f) {
-                    renderer3d.strike(pad.key)
+                    queueEvent { renderer3d.strike(pad.key) }
                     onHit(pad.key)
                 }
             }

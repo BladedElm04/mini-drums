@@ -128,11 +128,11 @@ private class Drum3DRenderer : GLSurfaceView.Renderer {
     // This keeps touch input attached to the visible drum/cymbal, regardless of perspective.
     private data class TouchTarget(val key: String, val x: Float, val y: Float, val z: Float, val radius: Float)
     private val touchTargets = listOf(
-        TouchTarget("crash", -3.0f, 1.42f, .95f, .92f),
-        TouchTarget("ride", 3.0f, 1.42f, .95f, .92f),
-        TouchTarget("hat_open", -3.75f, -.25f, .60f, .58f),
-        TouchTarget("hat_closed", -1.95f, -.68f, .60f, .58f),
-        TouchTarget("side_stick", 1.15f, -1.12f, .35f, .34f),
+        TouchTarget("crash", -3.0f, .92f, 1.42f, .92f),
+        TouchTarget("ride", 3.0f, .92f, 1.42f, .92f),
+        TouchTarget("hat_open", -3.75f, .60f, -.25f, .58f),
+        TouchTarget("hat_closed", -1.95f, .60f, -.68f, .58f),
+        TouchTarget("side_stick", 1.15f, .35f, -1.12f, .34f),
         TouchTarget("tom_high", -1.0f, .055f, .35f, .82f),
         TouchTarget("tom_mid", .85f, .055f, .35f, .82f),
         TouchTarget("tom_floor", 2.95f, .045f, -1.05f, 1.05f),
